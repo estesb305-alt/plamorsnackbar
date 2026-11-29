@@ -197,6 +197,23 @@ html { scroll-padding-bottom: calc(var(--tabs-h, 90px) + 16px); }
 }
 .tag.once { background: var(--red-soft); color: var(--red); }
 
+details.section { margin-bottom: 10px; }
+details.section > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; background: var(--surface); border-radius: 14px; border-left: 6px solid var(--brand);
+  min-height: 52px;
+}
+details.section > summary::-webkit-details-marker { display: none; }
+details.section[open] > summary { border-radius: 14px 14px 0 0; border-bottom: 1px solid var(--line); }
+details.section > .list { border-radius: 0 0 14px 14px; }
+.sec-name { flex: 1; min-width: 0; font-family: var(--display); font-weight: 700; font-size: 21px; line-height: 1.1; }
+.sec-count { display: inline-flex; align-items: center; gap: 4px; font-size: 15px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.sec-count svg { width: 16px; height: 16px; }
+details.section > summary > svg { width: 20px; height: 20px; flex: none; color: var(--muted); transition: transform .2s ease; }
+details.section[open] > summary > svg { transform: rotate(180deg); }
+details.section.is-done > summary { border-left-color: var(--done); }
+details.section.is-done .sec-count { color: var(--done); }
+details.section.is-done .sec-name { color: var(--muted); }
 .search { margin-bottom: 14px; }
 .group-name { font-family: var(--display); font-weight: 700; font-size: 20px; margin: 18px 4px 6px; color: var(--muted); }
 .group-name:first-child { margin-top: 0; }
@@ -446,7 +463,7 @@ dialog::backdrop { background: rgba(20, 22, 29, .5); }
 /* =====================================================================
    1. Paste your Apps Script web app URL here (ends in /exec)
    ===================================================================== */
-const API_URL = 'https://script.google.com/macros/s/AKfycbxcBFssBJEfE4j5aTRSv57YQDqqImXAOdFO4CHVe2P6PTL1x_slQVNjRB5nSkMI1AyB/exec';
+const API_URL = 'PASTE_YOUR_WEB_APP_URL_HERE';
 
 const STORE_KEY = 'snackbar-shift-v1';
 const NAME_KEY = 'snackbar-last-name';
@@ -473,7 +490,7 @@ const CHEVRON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 
 /* ---------- Saved state ---------- */
 function blankShift() {
-  return { worker: '', shift: '', shiftDate: '', content: null, checked: {}, portion: {}, orders: {}, comments: '', reportId: '', page: 'tasks' };
+  return { worker: '', shift: '', shiftDate: '', content: null, checked: {}, collapsed: {}, portion: {}, orders: {}, comments: '', reportId: '', page: 'tasks' };
 }
 function loadState() {
   let saved = {};
@@ -493,6 +510,27 @@ function esc(s) {
 }
 function lines(s) {
   return String(s || '').split(/\n+/).map((x) => x.trim()).filter(Boolean);
+}
+function taskKey(t) {
+  return (t.section || '') + '|' + t.task;
+}
+/* Works with a Section column, or with tasks written like "Fryer: Clean the baskets" */
+function withSection(t) {
+  if (t.section !== undefined) return t;
+  const m = String(t.task).match(/^([^:]{1,30}):\s+(.+)$/);
+  return m ? Object.assign({}, t, { section: m[1].trim(), task: m[2].trim() }) : Object.assign({}, t, { section: '' });
+}
+function groupTasks(tasks) {
+  if (!tasks.some((t) => t.section)) return [{ name: '', tasks: tasks }];
+  const order = [];
+  const map = {};
+  tasks.forEach((t) => {
+    const name = t.section || 'Other tasks';
+    if (!map[name]) { map[name] = []; if (name !== 'Other tasks') order.push(name); }
+    map[name].push(t);
+  });
+  if (map['Other tasks']) order.push('Other tasks');
+  return order.map((n) => ({ name: n, tasks: map[n] }));
 }
 function makeId() {
   if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -616,7 +654,7 @@ function applyContent(out) {
     dayName: out.dayName,
     dateLabel: out.dateLabel,
     managerMessage: out.managerMessage || '',
-    checklist: out.checklist || [],
+    checklist: (out.checklist || []).map(withSection),
     portionList: out.portionList || [],
     portionSizes: out.portionSizes || [],
     recipes: out.recipes || [],
@@ -671,7 +709,7 @@ function renderHeader() {
 function counts() {
   const c = state.content;
   if (!c) return { tasksLeft: 0, tasksDone: 0, tasksTotal: 0, portion: 0, orders: 0 };
-  const done = c.checklist.filter((t) => state.checked[t.task]).length;
+  const done = c.checklist.filter((t) => state.checked[taskKey(t)]).length;
   return {
     tasksDone: done,
     tasksTotal: c.checklist.length,
@@ -716,13 +754,28 @@ function renderTasks() {
   const pct = Math.round((n.tasksDone / n.tasksTotal) * 100);
   html += '<div class="progress"><div class="progress-text"><b>' + n.tasksDone + '</b> of ' + n.tasksTotal + ' done</div>' +
     '<div class="bar"><span style="width:' + pct + '%"></span></div></div>';
-  html += '<ul class="list">' + c.checklist.map((t) => {
+  const taskRow = (t) => {
+    const key = taskKey(t);
     let tag = '';
     if (t.kind === 'once') tag = '<span class="tag once">Today only</span>';
     else if (t.kind === 'day') tag = '<span class="tag">' + esc(c.dayName) + ' task</span>';
-    return '<li><label class="check"><input type="checkbox" data-task="' + esc(t.task) + '"' + (state.checked[t.task] ? ' checked' : '') + '>' +
+    return '<li><label class="check"><input type="checkbox" data-task="' + esc(key) + '"' + (state.checked[key] ? ' checked' : '') + '>' +
       '<span class="box">' + CHECK_SVG + '</span><span class="row-main"><span class="row-title">' + esc(t.task) + '</span>' + tag + '</span></label></li>';
-  }).join('') + '</ul>';
+  };
+  const groups = groupTasks(c.checklist);
+  if (groups.length === 1 && !groups[0].name) {
+    html += '<ul class="list">' + c.checklist.map(taskRow).join('') + '</ul>';
+  } else {
+    if (!state.collapsed) state.collapsed = {};
+    html += groups.map((g) => {
+      const done = g.tasks.filter((t) => state.checked[taskKey(t)]).length;
+      const complete = done === g.tasks.length;
+      return '<details class="section' + (complete ? ' is-done' : '') + '" data-section="' + esc(g.name) + '"' + (state.collapsed[g.name] ? '' : ' open') + '>' +
+        '<summary><span class="sec-name">' + esc(g.name) + '</span>' +
+        '<span class="sec-count">' + (complete ? CHECK_SVG + 'Done' : done + ' of ' + g.tasks.length) + '</span>' + CHEVRON_SVG + '</summary>' +
+        '<ul class="list">' + g.tasks.map(taskRow).join('') + '</ul></details>';
+    }).join('');
+  }
   $('tasksBody').innerHTML = html;
 }
 
@@ -832,17 +885,44 @@ $('tabs').addEventListener('click', (e) => {
 });
 
 $('tasksBody').addEventListener('change', (e) => {
-  const t = e.target.dataset.task;
-  if (t == null) return;
-  if (e.target.checked) state.checked[t] = true; else delete state.checked[t];
-  save();
+  const key = e.target.dataset.task;
+  if (key == null) return;
+  if (e.target.checked) state.checked[key] = true; else delete state.checked[key];
   const n = counts();
   const bar = document.querySelector('#tasksBody .bar span');
   const txt = document.querySelector('#tasksBody .progress-text');
   if (bar) bar.style.width = Math.round((n.tasksDone / n.tasksTotal) * 100) + '%';
   if (txt) txt.innerHTML = '<b>' + n.tasksDone + '</b> of ' + n.tasksTotal + ' done';
+
+  const sec = e.target.closest('details.section');
+  if (sec) {
+    const boxes = sec.querySelectorAll('input[data-task]');
+    const done = Array.from(boxes).filter((b) => b.checked).length;
+    const complete = done === boxes.length;
+    sec.classList.toggle('is-done', complete);
+    sec.querySelector('.sec-count').innerHTML = complete ? CHECK_SVG + 'Done' : done + ' of ' + boxes.length;
+    if (complete && e.target.checked) {
+      // Fold up a finished section so the next one moves up
+      setTimeout(() => {
+        sec.open = false;
+        state.collapsed[sec.dataset.section] = true;
+        save();
+        const top = sec.getBoundingClientRect().top;
+        if (top < 90) sec.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }, 350);
+    }
+  }
+  save();
   renderTabs();
 });
+
+$('tasksBody').addEventListener('toggle', (e) => {
+  const sec = e.target;
+  if (!sec.matches || !sec.matches('details.section')) return;
+  if (!state.collapsed) state.collapsed = {};
+  if (sec.open) delete state.collapsed[sec.dataset.section]; else state.collapsed[sec.dataset.section] = true;
+  save();
+}, true);
 
 $('portionBody').addEventListener('change', (e) => {
   const item = e.target.dataset.portion;
@@ -912,7 +992,7 @@ $('submitBtn').addEventListener('click', async () => {
     shift: state.shift,
     shiftDate: state.shiftDate,
     comments: comments,
-    checklist: c.checklist.map((t) => ({ task: t.task, kind: t.kind, done: !!state.checked[t.task] })),
+    checklist: c.checklist.map((t) => ({ task: t.task, section: t.section || '', kind: t.kind, done: !!state.checked[taskKey(t)] })),
     portion: c.portionList.filter((i) => state.portion[i]),
     orders: Object.keys(state.orders)
       .filter((k) => state.orders[k] && state.orders[k].status)
